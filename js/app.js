@@ -66,34 +66,35 @@ const SF={w:null,ready:false,failed:false,q:[],cur:null,
   init(){if(this.w||this.failed)return;try{this.w=new Worker('engine/stockfish-19-lite-single.js');this.w.onmessage=e=>this.on(String(e.data));this.w.onerror=()=>this.fail();this.send('uci');this.send('setoption name Hash value 32');this.send('isready')}catch(e){this.fail()}},
   fail(){this.failed=true;this.w=null;this.q.forEach(j=>j.done(null));this.q=[];if(this.cur){this.cur.done(null);this.cur=null}},
   send(c){if(this.w)this.w.postMessage(c)},
-  run(fen,go,onInfo,tag){return new Promise(done=>{this.init();if(this.failed)return done(null);this.q.push({fen,go,onInfo,done,tag,res:null});this.next()})},
-  next(){if(!this.ready||this.cur||!this.q.length)return;const j=this.cur=this.q.shift();this.send('position fen '+j.fen);this.send('go '+j.go)},
+  run(fen,go,onInfo,tag,mpv){return new Promise(done=>{this.init();if(this.failed)return done(null);this.q.push({fen,go,onInfo,done,tag,mpv:mpv||1,lines:{}});this.next()})},
+  next(){if(!this.ready||this.cur||!this.q.length)return;const j=this.cur=this.q.shift();this.send('setoption name MultiPV value '+j.mpv);this.send('position fen '+j.fen);this.send('go '+j.go)},
   on(l){
     if(l==='readyok'){this.ready=true;this.next();return}
     const j=this.cur;if(!j)return;
-    if(l.startsWith('info ')&&l.includes(' pv ')&&l.includes(' score ')&&!l.includes('bound')){const t=l.split(' '),si=t.indexOf('score'),kind=t[si+1],v=+t[si+2];j.res={depth:+t[t.indexOf('depth')+1],cp:kind==='cp'?v:null,mate:kind==='mate'?v:null,best:t[t.indexOf('pv')+1]};if(j.onInfo&&!j.cancel)j.onInfo(j.res)}
-    else if(l.startsWith('bestmove')){const bm=l.split(' ')[1];this.cur=null;if(j.res&&bm&&bm!=='(none)')j.res.best=bm;j.done(j.cancel?null:j.res);this.next()}
+    if(l.startsWith('info ')&&l.includes(' pv ')&&l.includes(' score ')&&!l.includes('bound')){const t=l.split(' '),si=t.indexOf('score'),kind=t[si+1],v=+t[si+2],mi=t.indexOf('multipv'),k=mi>=0?+t[mi+1]:1;
+      j.lines[k]={depth:+t[t.indexOf('depth')+1],cp:kind==='cp'?v:null,mate:kind==='mate'?v:null,best:t[t.indexOf('pv')+1]};if(k===1&&j.onInfo&&!j.cancel)j.onInfo(j.lines[1])}
+    else if(l.startsWith('bestmove')){const bm=l.split(' ')[1];this.cur=null;const r=j.lines[1]||null;if(r){if(bm&&bm!=='(none)')r.best=bm;r.second=j.lines[2]||null}j.done(j.cancel?null:r);this.next()}
   },
   cancelAll(tag){this.q=this.q.filter(j=>{if(!tag||j.tag===tag){j.done(null);return false}return true});if(this.cur&&(!tag||this.cur.tag===tag)&&!this.cur.cancel){this.cur.cancel=true;this.send('stop')}}
 };
 const toE=(res,turn)=>{if(!res)return null;const v=res.mate!=null?(res.mate>0?10000-res.mate:-10000-res.mate):res.cp;return turn==='w'?v:-v};
 const winPct=e=>50+50*(2/(1+Math.exp(-0.00368208*Math.max(-4000,Math.min(4000,e))))-1);
 const fmtE=e=>e==null?'…':Math.abs(e)>=9000?(e>0?'M':'-M')+(10000-Math.abs(e)):(e>0?'+':'')+(e/100).toFixed(1);
-const CLS={best:['Best','★','#5fe0b5'],excellent:['Excellent','!','#8bd17c'],good:['Good','','#c9a7b4'],inaccuracy:['Inaccuracy','?!','#ffd166'],mistake:['Mistake','?','#ff9f4a'],blunder:['Blunder','??','#ff4d5e'],forced:['Forced','','#c9a7b4']};
-const R={on:false,E:[],B:[],cls:[],acc:[],done:false,fail:false,gen:0};
+const CLS={brilliant:['Brilliant','!!','#2fd3e8'],great:['Great','!','#6aa8ff'],best:['Best','★','#5fe0b5'],excellent:['Excellent','✓','#8bd17c'],good:['Good','','#c9a7b4'],inaccuracy:['Inaccuracy','?!','#ffd166'],mistake:['Mistake','?','#ff9f4a'],blunder:['Blunder','??','#ff4d5e'],forced:['Forced','','#c9a7b4']};
+const R={on:false,E:[],E2:[],B:[],cls:[],acc:[],done:false,fail:false,gen:0};
 const L={key:null,e:null,best:null};
 const posAt=i=>i===0?(G.hist.length?G.hist[0].prev:G.s):G.hist[i-1].after;
 function stopAnalysis(){R.on=false;R.gen++;L.key=null;L.e=L.best=null;SF.cancelAll()}
 async function startReview(){
   if(!G.hist.length)return;
-  SF.cancelAll();R.on=true;const gen=++R.gen;R.E=[];R.B=[];R.cls=[];R.acc=[];R.done=false;R.fail=false;
+  SF.cancelAll();R.on=true;const gen=++R.gen;R.E=[];R.E2=[];R.B=[];R.cls=[];R.acc=[];R.done=false;R.fail=false;
   hide('banner');render();
   const n=G.hist.length;
   for(let i=0;i<=n;i++){
     if(gen!==R.gen)return;
     const s=posAt(i);
     if(!legal(s).length){R.E[i]=inCheck(s)?(s.t==='w'?-10000:10000):0;R.B[i]=null}
-    else{const res=await SF.run(toFEN(s),'depth 13',null,'rev');if(gen!==R.gen)return;if(!res){R.fail=true;render();return}R.E[i]=toE(res,s.t);R.B[i]=res.best}
+    else{const res=await SF.run(toFEN(s),'depth 13',null,'rev',2);if(gen!==R.gen)return;if(!res){R.fail=true;render();return}R.E[i]=toE(res,s.t);R.E2[i]=res.second?toE(res.second,s.t):null;R.B[i]=res.best}
     if(i>0)classify(i);
     render();
   }
@@ -103,8 +104,20 @@ function classify(i){
   const s=posAt(i-1),m=G.hist[i-1].m,sg=s.t==='w'?1:-1;
   const loss=Math.max(0,winPct(sg*R.E[i-1])-winPct(sg*R.E[i]));
   R.acc[i]=Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*loss)-3.1669));
-  R.cls[i]=legal(s).length===1?'forced':R.B[i-1]===uci(m)?'best':loss<2?'excellent':loss<5?'good':loss<10?'inaccuracy':loss<20?'mistake':'blunder';
+  let c=legal(s).length===1?'forced':R.B[i-1]===uci(m)?'best':loss<2?'excellent':loss<5?'good':loss<10?'inaccuracy':loss<20?'mistake':'blunder';
+  const wBefore=winPct(sg*R.E[i-1]),wAfter=winPct(sg*R.E[i]);
+  if((c==='best'||c==='excellent')&&wAfter>=50&&wBefore<98&&sacrificed(i)>=2)c='brilliant';
+  else if(c==='best'&&wBefore<97&&R.E2[i-1]!=null&&wBefore-winPct(sg*R.E2[i-1])>=15&&!isRecapture(i))c='great';
+  R.cls[i]=c;
 }
+/* material the mover gives up if the opponent grabs everything they can (captures only) */
+const MV={p:1,n:3,b:3,r:5,q:9,k:0};
+function matOf(b,side){let x=0;for(const p of b)if(p){const v=MV[p.toLowerCase()];x+=colorOf(p)===side?v:-v}return x}
+function qsMat(s,a,b,d){const sp=matOf(s.b,s.t);if(sp>=b)return sp;if(sp>a)a=sp;if(d>=6)return a;
+  for(const m of legal(s).filter(m=>m.x).sort((x,y)=>MV[y.x.toLowerCase()]-MV[x.x.toLowerCase()])){const v=-qsMat(make(s,m),-b,-a,d+1);if(v>=b)return v;if(v>a)a=v}return a}
+function sacrificed(i){const before=posAt(i-1),after=posAt(i),mover=before.t;if(!legal(after).length)return 0;
+  return matOf(before.b,mover)-(-qsMat(after,-99,99,0))}
+function isRecapture(i){if(i<2)return false;const m=G.hist[i-1].m,prev=G.hist[i-2].m;return!!m.x&&!!prev.x&&m.t===prev.t}
 function liveAnalyze(){
   if(!(G.mode==='local'&&G.liveAna&&!R.on&&!G.over))return;
   const k=posKey(G.s);if(L.key===k)return;
@@ -117,7 +130,7 @@ function drawAna(){
   const on=R.on||(G.mode==='local'&&G.liveAna);$('evbar').classList.toggle('hide',!on);const svg=$('arrows');svg.innerHTML='';if(!on)return;
   const fl=orient();$('evbar').classList.toggle('flip',fl);
   let e=null,arrow=null;
-  if(R.on){const v=G.view===null?G.hist.length:G.view;e=R.E[v]??null;const c=R.cls[v];if(v>0&&R.B[v-1]&&c&&c!=='best'&&c!=='forced')arrow=R.B[v-1]}
+  if(R.on){const v=G.view===null?G.hist.length:G.view;e=R.E[v]??null;const c=R.cls[v];if(v>0&&R.B[v-1]&&c&&!['best','forced','brilliant','great'].includes(c))arrow=R.B[v-1]}
   else{e=L.e;if(isLive()&&!G.over)arrow=L.best}
   const pct=e==null?50:winPct(e);$('evW').style.height=pct+'%';const t=$('evT');t.textContent=fmtE(e).replace('+','');t.classList.toggle('blk',e!=null&&e<0);
   if(!arrow||arrow.length<4)return;
@@ -136,16 +149,16 @@ function renderReview(){
   let pts=[];for(let i=0;i<got;i++)if(R.E[i]!=null)pts.push([i/Math.max(1,n)*300,64*(1-winPct(R.E[i])/100)]);
   let g='<line x1="0" y1="32" x2="300" y2="32" stroke="#ffffff33" stroke-width="1"/>';
   if(pts.length>1)g+=`<path d="M0,64 L${pts.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' L')} L${pts[pts.length-1][0].toFixed(1)},64 Z" fill="#f4ece6" stroke="none"/>`;
-  for(let i=1;i<=n;i++){const c=R.cls[i];if(c==='mistake'||c==='blunder'||c==='inaccuracy'){const x=i/n*300;g+=`<line x1="${x}" y1="0" x2="${x}" y2="64" stroke="${CLS[c][2]}" stroke-width="2" stroke-opacity=".8"/>`}}
+  for(let i=1;i<=n;i++){const c=R.cls[i];if(c==='mistake'||c==='blunder'||c==='inaccuracy'||c==='brilliant'||c==='great'){const x=i/n*300;g+=`<line x1="${x}" y1="0" x2="${x}" y2="64" stroke="${CLS[c][2]}" stroke-width="2" stroke-opacity=".8"/>`}}
   g+=`<line x1="${v/Math.max(1,n)*300}" y1="0" x2="${v/Math.max(1,n)*300}" y2="64" stroke="#5fe0b5" stroke-width="2"/>`;
   $('graph').innerHTML=g;
   let note='';
   if(v===0)note='Starting position.';
-  else if(R.cls[v]){const h=G.hist[v-1],c=CLS[R.cls[v]];note=`${h.san} is ${{best:'the best move',excellent:'an excellent move',good:'a good move',inaccuracy:'an inaccuracy',mistake:'a mistake',blunder:'a blunder',forced:'the only legal move'}[R.cls[v]]}.`;if(R.cls[v]!=='best'&&R.cls[v]!=='forced'&&R.B[v-1]){const s=posAt(v-1),m=fromUci(s,R.B[v-1]);if(m)note+=' Best was '+san(s,m,legal(s))+'.'}note+=' Eval '+fmtE(R.E[v])+'.'}
+  else if(R.cls[v]){const h=G.hist[v-1],c=CLS[R.cls[v]];note=`${h.san} is ${{brilliant:'brilliant — a sacrifice that works',great:'a great move — the only move that works here',best:'the best move',excellent:'an excellent move',good:'a good move',inaccuracy:'an inaccuracy',mistake:'a mistake',blunder:'a blunder',forced:'the only legal move'}[R.cls[v]]}.`;if(!['best','forced','brilliant','great'].includes(R.cls[v])&&R.B[v-1]){const s=posAt(v-1),m=fromUci(s,R.B[v-1]);if(m)note+=' Best was '+san(s,m,legal(s))+'.'}note+=' Eval '+fmtE(R.E[v])+'.'}
   else note='Analyzing this move…';
   $('revNote').textContent=note;
   const cnt=k=>side=>{let x=0;for(let i=1;i<=n;i++)if(R.cls[i]===k&&posAt(i-1).t===side)x++;return x};
-  $('ctab').innerHTML='<span></span><b>White</b><b>Black</b>'+['best','excellent','good','inaccuracy','mistake','blunder'].map(k=>`<span style="color:${CLS[k][2]}">${CLS[k][1]?CLS[k][1]+' ':''}${CLS[k][0]}</span><b>${cnt(k)('w')}</b><b>${cnt(k)('b')}</b>`).join('');
+  $('ctab').innerHTML='<span></span><b>White</b><b>Black</b>'+['brilliant','great','best','excellent','good','inaccuracy','mistake','blunder'].map(k=>`<span style="color:${CLS[k][2]}">${CLS[k][1]?CLS[k][1]+' ':''}${CLS[k][0]}</span><b>${cnt(k)('w')}</b><b>${cnt(k)('b')}</b>`).join('');
 }
 $('graph').addEventListener('click',e=>{const r=$('graph').getBoundingClientRect();setView(Math.round((e.clientX-r.left)/r.width*G.hist.length))});
 $('bReview').onclick=()=>startReview();
