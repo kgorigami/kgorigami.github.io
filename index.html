@@ -65,6 +65,7 @@
   <div class="opts">
     <div class="opt"><span class="ol">Time</span><div class="chips" id="localTc"></div></div>
     <label class="sw"><span>Flip the board after every move<small>The side to move is always at the bottom.</small></span><input type="checkbox" id="autoFlip"></label>
+    <label class="sw"><span>Live analysis<small>Shows Stockfish's evaluation bar and best move after every move.</small></span><input type="checkbox" id="liveAna"></label>
   </div>
   <button class="btn pri big" id="localStart">Start game</button>
 </section>
@@ -95,9 +96,10 @@
     <div class="bcol">
       <div class="pbar" id="pTop"><div class="who"><span class="av" id="topAv"><span class="pc"></span></span><div><b id="topName"></b><span class="caps" id="topCap"></span></div></div><div class="clk hide" id="topClk"></div></div>
       <div class="bwrap">
-        <div id="board" class="board" role="grid" aria-label="Chess board"></div>
+        <div class="evbar hide" id="evbar" aria-label="Evaluation"><div id="evW"></div><span id="evT"></span></div>
+        <div class="bbox"><div id="board" class="board" role="grid" aria-label="Chess board"></div><svg id="arrows" viewBox="0 0 8 8" aria-hidden="true"></svg></div>
         <div id="promo" class="over hide"><h2>Promote to</h2><div id="promoBtns" class="promob"></div></div>
-        <div id="banner" class="over hide"><h2 id="bTitle"></h2><p id="bSub"></p><div class="btnrow"><button class="btn pri" id="bAgain">Play again</button><button class="btn" id="bNew">New game</button><button class="btn" id="bView">See board</button></div></div>
+        <div id="banner" class="over hide"><h2 id="bTitle"></h2><p id="bSub"></p><div class="btnrow"><button class="btn pri" id="bAgain">Play again</button><button class="btn" id="bReview">Game review</button><button class="btn" id="bNew">New game</button><button class="btn" id="bView">See board</button></div></div>
         <div id="wait" class="over hide"><h2 id="wTitle"></h2><p id="wSub"></p><div class="code hide" id="wCode"></div><div class="btnrow"><button class="btn pri hide" id="wCopy">Copy code</button><button class="btn hide" id="wRetry">Try again</button><button class="btn" id="wCancel">Cancel</button></div></div>
       </div>
       <div class="pbar" id="pBot"><div class="who"><span class="av" id="botAv"><span class="pc"></span></span><div><b id="botName"></b><span class="caps" id="botCap"></span></div></div><div class="clk hide" id="botClk"></div></div>
@@ -105,6 +107,13 @@
     <div class="gpanel">
       <div class="gtitle"><h2 id="gTitle"></h2><span id="gSub"></span></div>
       <p class="status" id="status" aria-live="polite"></p>
+      <div id="rev" class="rev hide">
+        <div class="revhead"><h3>Game review</h3><span id="revProg"></span><button id="revClose" aria-label="Close review">Close</button></div>
+        <div class="accs"><div><span class="pc wK"></span><span><b id="accW">–</b><small>White accuracy</small></span></div><div><span class="pc bK"></span><span><b id="accB">–</b><small>Black accuracy</small></span></div></div>
+        <svg id="graph" viewBox="0 0 300 64" preserveAspectRatio="none" aria-label="Evaluation graph"></svg>
+        <p id="revNote" class="revnote"></p>
+        <div class="ctab" id="ctab"></div>
+      </div>
       <div class="moves" id="moves" aria-label="Moves"></div>
       <div class="mnav">
         <button id="nFirst" aria-label="First move"><svg viewBox="0 0 24 24"><path d="M17 18l-6-6 6-6M7 6v12"/></svg></button>
@@ -113,6 +122,7 @@
         <button id="nLast" aria-label="Latest move"><svg viewBox="0 0 24 24"><path d="M7 6l6 6-6 6M17 6v12"/></svg></button>
       </div>
       <div class="ctrl"><button id="undo">Undo</button><button id="flipB">Flip</button><button id="drawB">Draw</button><button id="resign">Resign</button></div>
+      <button class="btn hide" id="revB">Game review</button>
       <button class="btn pri" id="newG">New game</button>
     </div>
   </div>
@@ -131,7 +141,7 @@
   <div class="opts">
     <div class="rrow"><div><span class="ol">Your rating</span><div class="bigelo" id="setElo">800</div><p class="note">Goes up or down after each finished game against a bot.</p></div><button class="btn" id="resetElo">Reset rating and badges</button></div>
   </div>
-  <p class="note">Piece art: “cburnett” set by Colin M.L. Burnett (CC BY-SA 3.0). Online games connect through PeerJS.</p>
+  <p class="note">Piece art: “cburnett” set by Colin M.L. Burnett (CC BY-SA 3.0). Analysis by Stockfish 19 (lite), GPL-3.0. Online games connect through PeerJS.</p>
 </section>
 
 </main>

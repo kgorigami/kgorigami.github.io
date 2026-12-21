@@ -7,7 +7,7 @@ const PN = {k:'king',q:'queen',r:'rook',b:'bishop',n:'knight',p:'pawn'};
 const pcls = p => colorOf(p) + p.toUpperCase();
 const other = c => c==='w'?'b':'w';
 
-const S = Object.assign({sound:true,anim:true,dots:true,coords:true,theme:'walnut',autoFlip:false,botSide:'w',botTc:'0',localTc:'0',onTc:'300+0',onSide:'r',lvl:2,nick:''}, store.get('settings',{}));
+const S = Object.assign({sound:true,anim:true,dots:true,coords:true,theme:'walnut',autoFlip:false,liveAna:false,botSide:'w',botTc:'0',localTc:'0',onTc:'300+0',onSide:'r',lvl:2,nick:''}, store.get('settings',{}));
 const saveS = () => store.set('settings',S);
 const THEMES = {walnut:['#efd9b4','#a8694a'],green:['#eeeed2','#769656'],blue:['#dee3e6','#8ca2ad'],rose:['#f3e1e4','#b87885'],slate:['#d9d9d9','#7b7b85']};
 const TCS = [['0','No clock'],['60+0','1 min'],['180+2','3 | 2'],['300+0','5 min'],['600+0','10 min'],['900+10','15 | 10'],['1800+0','30 min']];
@@ -59,19 +59,112 @@ const BOTS=[
 let beaten=store.get('beaten',[]),myElo=store.get('elo',800);
 function eloUI(){$('sbElo').textContent=myElo;$('setElo').textContent=myElo}
 
+/* ---------- Stockfish analysis ---------- */
+function toFEN(s){let f='';for(let r=0;r<8;r++){let e=0;for(let c=0;c<8;c++){const p=s.b[r*8+c];if(!p)e++;else{if(e){f+=e;e=0}f+=p}}if(e)f+=e;if(r<7)f+='/'}
+  const cs=(s.c.K?'K':'')+(s.c.Q?'Q':'')+(s.c.k?'k':'')+(s.c.q?'q':'')||'-';return f+' '+s.t+' '+cs+' '+(s.ep>=0?sqName(s.ep):'-')+' '+s.h+' '+s.f}
+const SF={w:null,ready:false,failed:false,q:[],cur:null,
+  init(){if(this.w||this.failed)return;try{this.w=new Worker('engine/stockfish-19-lite-single.js');this.w.onmessage=e=>this.on(String(e.data));this.w.onerror=()=>this.fail();this.send('uci');this.send('setoption name Hash value 32');this.send('isready')}catch(e){this.fail()}},
+  fail(){this.failed=true;this.w=null;this.q.forEach(j=>j.done(null));this.q=[];if(this.cur){this.cur.done(null);this.cur=null}},
+  send(c){if(this.w)this.w.postMessage(c)},
+  run(fen,go,onInfo,tag){return new Promise(done=>{this.init();if(this.failed)return done(null);this.q.push({fen,go,onInfo,done,tag,res:null});this.next()})},
+  next(){if(!this.ready||this.cur||!this.q.length)return;const j=this.cur=this.q.shift();this.send('position fen '+j.fen);this.send('go '+j.go)},
+  on(l){
+    if(l==='readyok'){this.ready=true;this.next();return}
+    const j=this.cur;if(!j)return;
+    if(l.startsWith('info ')&&l.includes(' pv ')&&l.includes(' score ')&&!l.includes('bound')){const t=l.split(' '),si=t.indexOf('score'),kind=t[si+1],v=+t[si+2];j.res={depth:+t[t.indexOf('depth')+1],cp:kind==='cp'?v:null,mate:kind==='mate'?v:null,best:t[t.indexOf('pv')+1]};if(j.onInfo&&!j.cancel)j.onInfo(j.res)}
+    else if(l.startsWith('bestmove')){const bm=l.split(' ')[1];this.cur=null;if(j.res&&bm&&bm!=='(none)')j.res.best=bm;j.done(j.cancel?null:j.res);this.next()}
+  },
+  cancelAll(tag){this.q=this.q.filter(j=>{if(!tag||j.tag===tag){j.done(null);return false}return true});if(this.cur&&(!tag||this.cur.tag===tag)&&!this.cur.cancel){this.cur.cancel=true;this.send('stop')}}
+};
+const toE=(res,turn)=>{if(!res)return null;const v=res.mate!=null?(res.mate>0?10000-res.mate:-10000-res.mate):res.cp;return turn==='w'?v:-v};
+const winPct=e=>50+50*(2/(1+Math.exp(-0.00368208*Math.max(-4000,Math.min(4000,e))))-1);
+const fmtE=e=>e==null?'…':Math.abs(e)>=9000?(e>0?'M':'-M')+(10000-Math.abs(e)):(e>0?'+':'')+(e/100).toFixed(1);
+const CLS={best:['Best','★','#5fe0b5'],excellent:['Excellent','!','#8bd17c'],good:['Good','','#c9a7b4'],inaccuracy:['Inaccuracy','?!','#ffd166'],mistake:['Mistake','?','#ff9f4a'],blunder:['Blunder','??','#ff4d5e'],forced:['Forced','','#c9a7b4']};
+const R={on:false,E:[],B:[],cls:[],acc:[],done:false,fail:false,gen:0};
+const L={key:null,e:null,best:null};
+const posAt=i=>i===0?(G.hist.length?G.hist[0].prev:G.s):G.hist[i-1].after;
+function stopAnalysis(){R.on=false;R.gen++;L.key=null;L.e=L.best=null;SF.cancelAll()}
+async function startReview(){
+  if(!G.hist.length)return;
+  SF.cancelAll();R.on=true;const gen=++R.gen;R.E=[];R.B=[];R.cls=[];R.acc=[];R.done=false;R.fail=false;
+  hide('banner');render();
+  const n=G.hist.length;
+  for(let i=0;i<=n;i++){
+    if(gen!==R.gen)return;
+    const s=posAt(i);
+    if(!legal(s).length){R.E[i]=inCheck(s)?(s.t==='w'?-10000:10000):0;R.B[i]=null}
+    else{const res=await SF.run(toFEN(s),'depth 13',null,'rev');if(gen!==R.gen)return;if(!res){R.fail=true;render();return}R.E[i]=toE(res,s.t);R.B[i]=res.best}
+    if(i>0)classify(i);
+    render();
+  }
+  R.done=true;render();
+}
+function classify(i){
+  const s=posAt(i-1),m=G.hist[i-1].m,sg=s.t==='w'?1:-1;
+  const loss=Math.max(0,winPct(sg*R.E[i-1])-winPct(sg*R.E[i]));
+  R.acc[i]=Math.max(0,Math.min(100,103.1668*Math.exp(-0.04354*loss)-3.1669));
+  R.cls[i]=legal(s).length===1?'forced':R.B[i-1]===uci(m)?'best':loss<2?'excellent':loss<5?'good':loss<10?'inaccuracy':loss<20?'mistake':'blunder';
+}
+function liveAnalyze(){
+  if(!(G.mode==='local'&&G.liveAna&&!R.on&&!G.over))return;
+  const k=posKey(G.s);if(L.key===k)return;
+  L.key=k;L.e=L.best=null;SF.cancelAll('live');const s=G.s;
+  const upd=res=>{if(res&&L.key===k){L.e=toE(res,s.t);L.best=res.best;drawAna()}};
+  SF.run(toFEN(s),'depth 16',upd,'live').then(upd);
+}
+function sqOf(u){return (8-(+u[1]))*8+(u.charCodeAt(0)-97)}
+function drawAna(){
+  const on=R.on||(G.mode==='local'&&G.liveAna);$('evbar').classList.toggle('hide',!on);const svg=$('arrows');svg.innerHTML='';if(!on)return;
+  const fl=orient();$('evbar').classList.toggle('flip',fl);
+  let e=null,arrow=null;
+  if(R.on){const v=G.view===null?G.hist.length:G.view;e=R.E[v]??null;const c=R.cls[v];if(v>0&&R.B[v-1]&&c&&c!=='best'&&c!=='forced')arrow=R.B[v-1]}
+  else{e=L.e;if(isLive()&&!G.over)arrow=L.best}
+  const pct=e==null?50:winPct(e);$('evW').style.height=pct+'%';const t=$('evT');t.textContent=fmtE(e).replace('+','');t.classList.toggle('blk',e!=null&&e<0);
+  if(!arrow||arrow.length<4)return;
+  const ctr=i=>{const r=i>>3,c=i&7;return[(fl?7-c:c)+.5,(fl?7-r:r)+.5]};
+  const[a,b]=[ctr(sqOf(arrow)),ctr(sqOf(arrow.slice(2)))],dx=b[0]-a[0],dy=b[1]-a[1],d=Math.hypot(dx,dy),x2=b[0]-dx/d*.32,y2=b[1]-dy/d*.32;
+  svg.innerHTML=`<defs><marker id="ah" viewBox="0 0 4 4" refX="1.2" refY="2" markerWidth="3" markerHeight="3" orient="auto"><path d="M0,0 L4,2 L0,4z" fill="#3fc99a" stroke="none"/></marker></defs><line x1="${a[0]}" y1="${a[1]}" x2="${x2}" y2="${y2}" stroke="#3fc99a" stroke-opacity=".85" stroke-width=".17" stroke-linecap="round" marker-end="url(#ah)"/>`;
+}
+function renderReview(){
+  const on=R.on&&G.hist.length;$('rev').classList.toggle('hide',!on);
+  $('revB').classList.toggle('hide',!(G.over&&!R.on&&G.hist.length));
+  if(!on)return;
+  const n=G.hist.length,got=R.E.length;
+  $('revProg').textContent=R.fail?'Analysis couldn’t load':R.done?'Stockfish 19':'Analyzing… '+Math.max(0,got-1)+'/'+n;
+  for(const side of['w','b']){const a=[];for(let i=1;i<=n;i++)if(R.acc[i]!=null&&posAt(i-1).t===side)a.push(R.acc[i]);$(side==='w'?'accW':'accB').textContent=R.done&&a.length?(a.reduce((x,y)=>x+y,0)/a.length).toFixed(1):'–'}
+  const v=G.view===null?n:G.view;
+  let pts=[];for(let i=0;i<got;i++)if(R.E[i]!=null)pts.push([i/Math.max(1,n)*300,64*(1-winPct(R.E[i])/100)]);
+  let g='<line x1="0" y1="32" x2="300" y2="32" stroke="#ffffff33" stroke-width="1"/>';
+  if(pts.length>1)g+=`<path d="M0,64 L${pts.map(p=>p[0].toFixed(1)+','+p[1].toFixed(1)).join(' L')} L${pts[pts.length-1][0].toFixed(1)},64 Z" fill="#f4ece6" stroke="none"/>`;
+  for(let i=1;i<=n;i++){const c=R.cls[i];if(c==='mistake'||c==='blunder'||c==='inaccuracy'){const x=i/n*300;g+=`<line x1="${x}" y1="0" x2="${x}" y2="64" stroke="${CLS[c][2]}" stroke-width="2" stroke-opacity=".8"/>`}}
+  g+=`<line x1="${v/Math.max(1,n)*300}" y1="0" x2="${v/Math.max(1,n)*300}" y2="64" stroke="#5fe0b5" stroke-width="2"/>`;
+  $('graph').innerHTML=g;
+  let note='';
+  if(v===0)note='Starting position.';
+  else if(R.cls[v]){const h=G.hist[v-1],c=CLS[R.cls[v]];note=`${h.san} is ${{best:'the best move',excellent:'an excellent move',good:'a good move',inaccuracy:'an inaccuracy',mistake:'a mistake',blunder:'a blunder',forced:'the only legal move'}[R.cls[v]]}.`;if(R.cls[v]!=='best'&&R.cls[v]!=='forced'&&R.B[v-1]){const s=posAt(v-1),m=fromUci(s,R.B[v-1]);if(m)note+=' Best was '+san(s,m,legal(s))+'.'}note+=' Eval '+fmtE(R.E[v])+'.'}
+  else note='Analyzing this move…';
+  $('revNote').textContent=note;
+  const cnt=k=>side=>{let x=0;for(let i=1;i<=n;i++)if(R.cls[i]===k&&posAt(i-1).t===side)x++;return x};
+  $('ctab').innerHTML='<span></span><b>White</b><b>Black</b>'+['best','excellent','good','inaccuracy','mistake','blunder'].map(k=>`<span style="color:${CLS[k][2]}">${CLS[k][1]?CLS[k][1]+' ':''}${CLS[k][0]}</span><b>${cnt(k)('w')}</b><b>${cnt(k)('b')}</b>`).join('');
+}
+$('graph').addEventListener('click',e=>{const r=$('graph').getBoundingClientRect();setView(Math.round((e.clientX-r.left)/r.width*G.hist.length))});
+$('bReview').onclick=()=>startReview();
+$('revB').onclick=()=>startReview();
+$('revClose').onclick=()=>{stopAnalysis();render()};
+
 /* ---------- game state ---------- */
 const G={mode:'bot',lvl:2,me:'w',tcv:'0',tc:null,s:startState(),hist:[],keys:[],over:null,sel:-1,flip:false,flipTurn:'w',autoFlip:false,clk:null,think:0,busy:0,pre:[],view:null,started:false,anim:null};
 function parseTc(v){if(!v||v==='0')return null;const[a,b]=v.split('+').map(Number);return{base:a*1000,inc:(b||0)*1000}}
 function remaining(c){if(!G.clk)return 0;let t=G.clk[c];if(G.clk.run&&!G.over&&G.s.t===c)t-=Date.now()-G.clk.at;return Math.max(0,t)}
 function fmt(ms){if(ms<10000&&ms>0)return(ms/1000).toFixed(1);const s=Math.ceil(ms/1000),m=Math.floor(s/60);return m+':'+String(s%60).padStart(2,'0')}
-function resetBoard(){cancelThink();G.s=startState();G.hist=[];G.keys=[posKey(G.s)];G.over=null;G.sel=-1;G.pre=[];G.view=null;G.flipTurn='w';G.resignAsk=G.drawAsk=false;G.tc=parseTc(G.tcv);G.clk=G.tc?{w:G.tc.base,b:G.tc.base,run:false,at:0}:null;hide('banner');hide('promo')}
+function resetBoard(){cancelThink();G.s=startState();G.hist=[];G.keys=[posKey(G.s)];G.over=null;G.sel=-1;G.pre=[];G.view=null;G.flipTurn='w';G.resignAsk=G.drawAsk=false;stopAnalysis();G.tc=parseTc(G.tcv);G.clk=G.tc?{w:G.tc.base,b:G.tc.base,run:false,at:0}:null;hide('banner');hide('promo')}
 const hide=id=>$(id).classList.add('hide'),show=id=>$(id).classList.remove('hide');
 
 function startGame(mode){
   if(G.mode==='online'&&mode!=='online')Online.leave();
   G.mode=mode;G.flip=false;
   if(mode==='bot'){G.lvl=S.lvl;G.tcv=S.botTc;resetBoard();G.me=S.botSide==='r'?(rnd(2)?'w':'b'):S.botSide}
-  else{G.tcv=S.localTc;G.autoFlip=S.autoFlip;resetBoard();G.me='w'}
+  else{G.tcv=S.localTc;G.autoFlip=S.autoFlip;G.liveAna=S.liveAna;resetBoard();G.me='w';if(G.liveAna)SF.init()}
   G.started=true;save();go('game');render();Sfx.play('start');maybeBot();
 }
 function clockMove(side){if(!G.clk)return;const now=Date.now();if(G.clk.run)G.clk[side]=Math.max(0,G.clk[side]-(now-G.clk.at))+G.tc.inc;G.clk.run=true;G.clk.at=now}
@@ -218,12 +311,12 @@ function render(){
   $('gTitle').textContent=G.mode==='bot'?'vs '+bot.n:G.mode==='local'?'Pass & play':'Online game';
   $('gSub').textContent=(G.mode==='bot'?bot.elo+' Elo · ':G.mode==='online'&&Online.code?'Code '+Online.code.toUpperCase()+' · ':'')+tcLabel(G.tcv)+(G.mode==='local'&&G.autoFlip?' · auto-flip':'');
   let mh='';const cur=G.view===null?G.hist.length:G.view;
-  for(let i=0;i<G.hist.length;i+=2){mh+=`<span class="n">${i/2+1}.</span><button data-p="${i+1}"${i+1===cur?' class="now"':''}>${esc(G.hist[i].san)}</button>${G.hist[i+1]?`<button data-p="${i+2}"${i+2===cur?' class="now"':''}>${esc(G.hist[i+1].san)}</button>`:'<span></span>'}`}
+  for(let i=0;i<G.hist.length;i+=2){mh+=`<span class="n">${i/2+1}.</span><button data-p="${i+1}"${i+1===cur?' class="now"':''}>${esc(G.hist[i].san)}${badge(i+1)}</button>${G.hist[i+1]?`<button data-p="${i+2}"${i+2===cur?' class="now"':''}>${esc(G.hist[i+1].san)}${badge(i+2)}</button>`:'<span></span>'}`}
   const mv=$('moves');mv.innerHTML=mh||'<span class="empty">Moves will show up here.</span>';
   const nowB=mv.querySelector('.now');if(nowB&&live)mv.scrollTop=mv.scrollHeight;else if(nowB)nowB.scrollIntoView({block:'nearest'});
   let st='';
-  if(!live)st='Reviewing move '+G.view+' of '+G.hist.length+'. Press ▶| to go back to the game.';
-  else if(G.over)st=G.over.w==='d'?'Game drawn':'Game over';
+  if(!live)st=R.on?'Move '+G.view+' of '+G.hist.length+'. Use the arrows or click the graph.':'Reviewing move '+G.view+' of '+G.hist.length+'. Press ▶| to go back to the game.';
+  else if(G.over)st=(G.over.w==='d'?'Game drawn':'Game over')+(R.on?'':' — try Game review to see your best and worst moves.');
   else if(G.pre.length)st=G.pre.length+' premove'+(G.pre.length>1?'s':'')+' queued. Tap an empty square or right-click to cancel.';
   else if(G.mode==='online'&&!Online.live())st='Waiting for your friend…';
   else if(G.busy)st=bot.n+' is thinking… (you can premove)';
@@ -238,7 +331,9 @@ function render(){
   $('resign').textContent=G.resignAsk?'Sure?':'Resign';
   Online.overlay();
   $('navGame').classList.remove('hide');
+  renderReview();liveAnalyze();drawAna();
 }
+function badge(p){const c=R.on&&R.cls[p];if(!c||!CLS[c][1])return'';return`<sup style="color:${CLS[c][2]}">${CLS[c][1]}</sup>`}
 function drawClocks(){
   if(!G.clk)return;
   for(const pos of['top','bot']){const ck=$(pos+'Clk'),side=ck.dataset.side,r=remaining(side);ck.textContent=fmt(r);
@@ -264,7 +359,7 @@ addEventListener('keydown',e=>{if(document.body.dataset.view!=='game'||e.target.
 $('flipB').onclick=()=>{G.flip=!G.flip;render()};
 $('undo').onclick=()=>{
   if(G.mode==='online'||!G.hist.length)return;
-  cancelThink();G.pre=[];G.view=null;const n=G.mode==='bot'&&G.s.t===G.me&&G.hist.length>1?2:1;
+  cancelThink();stopAnalysis();G.pre=[];G.view=null;const n=G.mode==='bot'&&G.s.t===G.me&&G.hist.length>1?2:1;
   for(let i=0;i<n&&G.hist.length;i++){G.s=G.hist.pop().prev;G.keys.pop()}
   G.over=null;G.sel=-1;G.flipTurn=G.s.t;if(G.clk)G.clk.at=Date.now();hide('banner');hide('promo');render();save();maybeBot();
 };
@@ -328,11 +423,11 @@ board.addEventListener('contextmenu',e=>{e.preventDefault();clearPre()});
 /* ---------- save / restore (bot + pass & play) ---------- */
 function save(){
   if(G.mode==='online')return;
-  store.set('game',{mode:G.mode,lvl:G.lvl,me:G.me,tcv:G.tcv,autoFlip:G.autoFlip,over:!!G.over,mv:G.hist.map(h=>uci(h.m)),clk:G.clk?{w:remaining('w'),b:remaining('b'),run:G.clk.run}:null});
+  store.set('game',{mode:G.mode,lvl:G.lvl,me:G.me,tcv:G.tcv,autoFlip:G.autoFlip,liveAna:!!G.liveAna,over:!!G.over,mv:G.hist.map(h=>uci(h.m)),clk:G.clk?{w:remaining('w'),b:remaining('b'),run:G.clk.run}:null});
 }
 function restore(){
   const d=store.get('game',null);if(!d||d.over||(d.mode!=='bot'&&d.mode!=='local'))return;
-  G.mode=d.mode;G.lvl=Math.min(4,Math.max(0,d.lvl|0));G.tcv=validTc(d.tcv);G.autoFlip=!!d.autoFlip;resetBoard();G.me=d.me==='b'?'b':'w';
+  G.mode=d.mode;G.lvl=Math.min(4,Math.max(0,d.lvl|0));G.tcv=validTc(d.tcv);G.autoFlip=!!d.autoFlip;G.liveAna=!!d.liveAna;resetBoard();G.me=d.me==='b'?'b':'w';
   for(const u of d.mv||[]){const m=fromUci(G.s,u);if(!m)break;const prev=G.s,sn=san(prev,m,legal(prev));G.s=make(prev,m);G.hist.push({m,san:sn,prev,after:G.s});G.keys.push(posKey(G.s))}
   if(G.clk&&d.clk){G.clk.w=d.clk.w;G.clk.b=d.clk.b;G.clk.run=!!d.clk.run;G.clk.at=Date.now()}
   G.flipTurn=G.s.t;G.started=true;
@@ -420,6 +515,7 @@ function seg(id,key){const el=$(id);const upd=()=>el.querySelectorAll('button').
 function chips(id,key){const el=$(id);el.innerHTML=TCS.map(t=>`<button data-v="${t[0]}">${t[1]}</button>`).join('');seg(id,key)}
 seg('botSide','botSide');seg('onSide','onSide');chips('botTc','botTc');chips('localTc','localTc');chips('onTc','onTc');
 $('autoFlip').checked=S.autoFlip;$('autoFlip').onchange=()=>{S.autoFlip=$('autoFlip').checked;saveS()};
+$('liveAna').checked=S.liveAna;$('liveAna').onchange=()=>{S.liveAna=$('liveAna').checked;saveS()};
 $('botStart').onclick=()=>startGame('bot');
 $('localStart').onclick=()=>startGame('local');
 
